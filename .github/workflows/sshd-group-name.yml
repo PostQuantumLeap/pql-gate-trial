@@ -1,0 +1,75 @@
+# Does Windows OpenSSH's "Match Group administrators" still apply when the
+# group has another name, as on a Windows in another language? Temporary test:
+# the account and the keys exist only for this run.
+name: sshd group name
+on:
+  push:
+    paths: [.github/workflows/sshd-group-name.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*'
+          "OpenSSH server before: $($cap.State)"
+          if ($cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
+          $bin = "$env:windir\System32\OpenSSH"
+          "sshd version: $((Get-Item "$bin\sshd.exe").VersionInfo.FileVersion)"
+          Start-Service sshd
+          $conf = "$env:ProgramData\ssh\sshd_config"
+          "Default config, the lines that count:"
+          Select-String -Path $conf -Pattern '^\s*(Match|AuthorizedKeysFile|StrictModes)' | ForEach-Object { "  " + $_.Line }
+          Copy-Item $conf "$conf.orig"
+
+          $pw = ConvertTo-SecureString ([Guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name tester -Password $pw | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-544 -Member tester
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\keys"
+          foreach ($k in 'shared', 'own') { & "$bin\ssh-keygen.exe" -q -t ed25519 -N '' -C $k -f "$dir\$k" }
+          $shared = "$env:ProgramData\ssh\administrators_authorized_keys"
+          Copy-Item "$dir\shared.pub" $shared
+          icacls $shared /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+
+          function Opens($key) {
+            $out = & "$bin\ssh.exe" -i "$dir\$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 `
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR tester@127.0.0.1 whoami 2>&1
+            if ($LASTEXITCODE -eq 0) { 'opens' } else { "refused ($("$out".Trim()))" }
+          }
+          function Case($name) {
+            Restart-Service sshd
+            "RESULT | $name | shared administrators file: $(Opens 'shared') | own .ssh file: $(Opens 'own')"
+          }
+
+          # The first sign-in makes the profile, which then gets a file of its own.
+          "First sign-in: $(Opens 'shared')"
+          $home1 = (Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*\tester*').LocalPath
+          "Profile made: $([bool]$home1)"
+          $ssh = New-Item -ItemType Directory -Force "$home1\.ssh"
+          Copy-Item "$dir\own.pub" "$ssh\authorized_keys"
+          $sid = (Get-LocalUser tester).SID.Value
+          icacls "$ssh\authorized_keys" /inheritance:r /grant "*${sid}:F" /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+
+          Case 'English name, default config'
+          Rename-LocalGroup -SID S-1-5-32-544 -NewName Administratoren
+          "Group is now: $((Get-LocalGroup -SID S-1-5-32-544).Name)"
+          Case 'German name, default config (Match Group administrators)'
+          (Get-Content "$conf.orig") -replace '(?i)^(\s*Match\s+Group\s+)administrators', '${1}administratoren' | Set-Content $conf
+          Case 'German name, Match Group administratoren'
+          (Get-Content "$conf.orig") -replace '(?i)^(\s*Match\s+Group\s+)administrators', '${1}Administratoren' | Set-Content $conf
+          Case 'German name, Match Group Administratoren (capital)'
+          Rename-LocalGroup -SID S-1-5-32-544 -NewName Administrators
+          Copy-Item "$conf.orig" $conf -Force
+          Case 'English name again, default config'
+          exit 0
