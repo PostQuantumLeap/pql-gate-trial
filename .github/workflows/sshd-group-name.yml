@@ -62,6 +62,9 @@ jobs:
           icacls "$ssh\authorized_keys" /inheritance:r /grant "*${sid}:F" /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
 
           Case 'English name, default config'
+          (Get-Content "$conf.orig") -replace '(?i)^(\s*Match\s+Group\s+)administrators', '${1}administratoren' | Set-Content $conf
+          Case 'CONTROL: English name, Match Group administratoren (must not match)'
+          Copy-Item "$conf.orig" $conf -Force
           Rename-LocalGroup -SID S-1-5-32-544 -NewName Administratoren
           "Group is now: $((Get-LocalGroup -SID S-1-5-32-544).Name)"
           Case 'German name, default config (Match Group administrators)'
@@ -69,6 +72,11 @@ jobs:
           Case 'German name, Match Group administratoren'
           (Get-Content "$conf.orig") -replace '(?i)^(\s*Match\s+Group\s+)administrators', '${1}Administratoren' | Set-Content $conf
           Case 'German name, Match Group Administratoren (capital)'
+          (Get-Content "$conf.orig") -replace '(?i)^(\s*Match\s+Group\s+)administrators', '${1}nosuchgroup' | Set-Content $conf
+          Case 'CONTROL: German name, Match Group nosuchgroup (must not match)'
+          Copy-Item "$conf.orig" $conf -Force
+          Start-Sleep 60
+          Case 'German name, default config, a minute later'
           Rename-LocalGroup -SID S-1-5-32-544 -NewName Administrators
           Copy-Item "$conf.orig" $conf -Force
           Case 'English name again, default config'
