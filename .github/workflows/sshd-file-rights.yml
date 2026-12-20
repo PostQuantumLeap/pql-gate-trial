@@ -1,0 +1,107 @@
+# Which rights on an authorized keys file make Windows OpenSSH ignore it?
+# Temporary test: the accounts and the keys exist only for this run.
+name: sshd file rights
+on:
+  push:
+    paths: [.github/workflows/sshd-file-rights.yml]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*'
+          if ($cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
+          $bin = "$env:windir\System32\OpenSSH"
+          Start-Service sshd
+          $conf = "$env:ProgramData\ssh\sshd_config"
+          "INFO | sshd $((Get-Item "$bin\sshd.exe").VersionInfo.FileVersion)"
+          Select-String -Path $conf -Pattern '^\s*(AllowGroups|DenyGroups|StrictModes|Match)' | ForEach-Object { "INFO | " + $_.Line }
+
+          $pw = ConvertTo-SecureString ([Guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          foreach ($u in 'plain', 'other', 'boss') { New-LocalUser -Name $u -Password $pw | Out-Null }
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member plain, other
+          Add-LocalGroupMember -SID S-1-5-32-544 -Member boss
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\keys"
+          & "$bin\ssh-keygen.exe" -q -t ed25519 -N '' -C test -f "$dir\k"
+
+          function Opens($user) {
+            $out = & "$bin\ssh.exe" -i "$dir\k" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 `
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR "$user@127.0.0.1" whoami 2>&1
+            if ($LASTEXITCODE -eq 0) { 'opens' } else { 'refused' }
+          }
+          $plain = (Get-LocalUser plain).SID.Value
+          $other = (Get-LocalUser other).SID.Value
+
+          # A profile for `plain`, made by running something as that account.
+          $cred = [pscredential]::new('plain', $pw)
+          Start-Process -FilePath "$env:windir\System32\whoami.exe" -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\' -Wait
+          $p = (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $plain).LocalPath
+          "INFO | profile made: $([bool]$p)"
+          $ssh = (New-Item -ItemType Directory -Force "$p\.ssh").FullName
+          $own = "$ssh\authorized_keys"
+          Copy-Item "$dir\k.pub" $own
+
+          if (Get-LocalGroup -Name 'OpenSSH Users' -ErrorAction SilentlyContinue) {
+            "RESULT | plain, not in OpenSSH Users | $(Opens plain)"
+            Add-LocalGroupMember -Name 'OpenSSH Users' -Member plain
+          }
+          function Rights($file, $owner, [string[]]$grants) {
+            icacls $file /reset | Out-Null
+            icacls $file /setowner "*$owner" | Out-Null
+            $a = @($file, '/inheritance:r'); foreach ($g in $grants) { $a += '/grant'; $a += $g }
+            & icacls @a | Out-Null
+          }
+          $base = @("*${plain}:F", '*S-1-5-18:F', '*S-1-5-32-544:F')
+          "RESULT | own file, rights as the profile gives them | $(Opens plain)"
+          $cases = [ordered]@{
+            'own file, only the account, SYSTEM, administrators' = @($plain, $base)
+            'own file, Users may read'                  = @($plain, ($base + '*S-1-5-32-545:R'))
+            'own file, Users may change'                = @($plain, ($base + '*S-1-5-32-545:M'))
+            'own file, Users may append only'           = @($plain, ($base + '*S-1-5-32-545:(AD)'))
+            'own file, Everyone may write'              = @($plain, ($base + '*S-1-1-0:W'))
+            'own file, Authenticated Users may change'  = @($plain, ($base + '*S-1-5-11:M'))
+            'own file, one other account may change'    = @($plain, ($base + "*${other}:M"))
+            'own file, one other account may read'      = @($plain, ($base + "*${other}:R"))
+            'own file, owned by administrators'         = @('S-1-5-32-544', $base)
+            'own file, owned by SYSTEM'                 = @('S-1-5-18', $base)
+            'own file, owned by another account'        = @($other, $base)
+          }
+          foreach ($c in $cases.GetEnumerator()) {
+            Rights $own $c.Value[0] $c.Value[1]
+            "RESULT | $($c.Key) | $(Opens plain)"
+          }
+          Rights $own $plain $base
+          icacls $ssh /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+          Rights $own $plain $base
+          "RESULT | the .ssh folder may be changed by Users, the file not | $(Opens plain)"
+
+          $shared = "$env:ProgramData\ssh\administrators_authorized_keys"
+          Copy-Item "$dir\k.pub" $shared
+          $ab = @('*S-1-5-18:F', '*S-1-5-32-544:F')
+          $cases = [ordered]@{
+            'shared file, only SYSTEM and administrators' = $ab
+            'shared file, Authenticated Users may read'   = $ab + '*S-1-5-11:R'
+            'shared file, Users may change'               = $ab + '*S-1-5-32-545:M'
+            'shared file, one other account may change'   = $ab + "*${other}:M"
+          }
+          foreach ($c in $cases.GetEnumerator()) {
+            Rights $shared 'S-1-5-32-544' $c.Value
+            "RESULT | $($c.Key) | $(Opens boss)"
+          }
+          Copy-Item $conf "$conf.orig"
+          Set-Content $conf (@('StrictModes no') + (Get-Content "$conf.orig")); Restart-Service sshd
+          icacls $ssh /remove:g '*S-1-5-32-545' | Out-Null
+          Rights $own $plain ($base + '*S-1-5-32-545:M')
+          "RESULT | StrictModes no, own file, Users may change | $(Opens plain)"
+          exit 0
