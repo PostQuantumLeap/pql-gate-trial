@@ -1,0 +1,61 @@
+# Does Windows OpenSSH skip a UTF-8 byte order mark at the start of its files?
+# Temporary test: the account and the keys exist only for this run.
+name: sshd byte order mark
+on:
+  push:
+    paths: [.github/workflows/sshd-bom.yml]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*'
+          if ($cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
+          $bin = "$env:windir\System32\OpenSSH"
+          Start-Service sshd
+          $conf = "$env:ProgramData\ssh\sshd_config"
+          "INFO | sshd $((Get-Item "$bin\sshd.exe").VersionInfo.FileVersion)"
+          $pw = ConvertTo-SecureString ([Guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name boss -Password $pw | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-544 -Member boss
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\keys"
+          & "$bin\ssh-keygen.exe" -q -t ed25519 -N '' -C test -f "$dir\k"
+          $line = (Get-Content "$dir\k.pub" -Raw).Trim()
+          function Opens {
+            & "$bin\ssh.exe" -i "$dir\k" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 `
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR boss@127.0.0.1 whoami 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { 'opens' } else { 'refused' }
+          }
+          $shared = "$env:ProgramData\ssh\administrators_authorized_keys"
+          function Keys($text, $enc) {
+            [IO.File]::WriteAllText($shared, $text, $enc)
+            icacls $shared /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+          }
+          $plain = [Text.UTF8Encoding]::new($false); $bom = [Text.UTF8Encoding]::new($true)
+          Keys "$line`r`n" $plain
+          "RESULT | key file without a mark | $(Opens)"
+          Keys "$line`r`n" $bom
+          "RESULT | key file with a UTF-8 mark, key on the first line | $(Opens)"
+          Keys "$line`r`n" ([Text.UnicodeEncoding]::new($false, $true))
+          "RESULT | key file in UTF-16 with a mark | $(Opens)"
+          Keys "$line`r`n" $plain
+          $c = Get-Content $conf -Raw
+          foreach ($e in @(@('without a mark', $plain), @('with a UTF-8 mark', $bom))) {
+            [IO.File]::WriteAllText($conf, "PubkeyAuthentication no`r`n$c", $e[1])
+            Restart-Service sshd -ErrorAction SilentlyContinue
+            "RESULT | config $($e[0]), PubkeyAuthentication no on the first line | service $((Get-Service sshd).Status) | $(Opens)"
+          }
+          [IO.File]::WriteAllText($conf, $c, $plain); Restart-Service sshd
+          "RESULT | config as before | $(Opens)"
+          exit 0
