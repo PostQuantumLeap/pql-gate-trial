@@ -8,7 +8,7 @@ permissions:
   security-events: write
   actions: read          # in a private repository
 jobs:
-  pql-gate:
+  sha-both:
     runs-on: [self-hosted, pql-trial]
     steps:
       - uses: actions/checkout@v7
@@ -18,3 +18,16 @@ jobs:
           token: ${{ secrets.PQL_API_TOKEN }}
           policy: pql_baseline
           pin: sha256//cpAspjAYy62IVbdwn1xAnrCcsY8A1QbPwfvN6Bdcayg=
+          pqlscan-sha256: 322fce028d2f5c42a0fcd0c970480dca6bac4397f85187a20b5ea1bc92d3dca2,913a619321ae5fd920486e24cc8bd62961a4b410bf210d323857f8b596076353
+  sha-upper:
+    runs-on: [self-hosted, pql-trial]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pql-gate
+        with:
+          server: https://host.docker.internal:8443
+          token: ${{ secrets.PQL_API_TOKEN }}
+          policy: pql_baseline
+          pin: sha256//cpAspjAYy62IVbdwn1xAnrCcsY8A1QbPwfvN6Bdcayg=
+          pqlscan-sha256: 913A619321AE5FD920486E24CC8BD62961A4B410BF210D323857F8B596076353
+          upload: "false"
