@@ -16,7 +16,7 @@
 #     security-events: write   # for the upload
 #     actions: read            # for the upload, in a private repository
 #   steps:
-#     - uses: actions/checkout@v6
+#     - uses: actions/checkout@v7
 #     - uses: ./.github/actions/pql-gate
 #       with:
 #         server: https://pql.example.com
@@ -75,7 +75,7 @@ inputs:
     description: The server's public key as sha256//<base64>, for a certificate the runner does not trust.
     default: ""
   pqlscan-sha256:
-    description: The SHA-256 the downloaded pqlscan must have.
+    description: The SHA-256 the downloaded pqlscan must have. Several, one for each platform, separated by commas.
     default: ""
   skip-without-token:
     description: Pass with a warning when there is no token, as on a pull request from a fork (true or false).
@@ -125,6 +125,19 @@ runs:
         case "$PQL_PIN" in
           *[!A-Za-z0-9+/=]*) fail "the pin must have the form sha256//<base64>." ;;
         esac
+        # One hash, or several separated by commas: one for each platform the runners use.
+        case "$PQL_PQLSCAN_SHA256" in
+          *[!0123456789abcdef,\ ]*) fail "pqlscan-sha256 takes SHA-256 hashes of 64 characters 0-9 and a-f, separated by commas." ;;
+        esac
+        pinned=$(printf %s "$PQL_PQLSCAN_SHA256" | tr , " ")
+        hashes=0
+        for one in $pinned; do
+          [ "${#one}" = 64 ] ||
+            fail "pqlscan-sha256 takes SHA-256 hashes of 64 characters 0-9 and a-f, separated by commas."
+          hashes=$((hashes + 1))
+        done
+        [ -z "$PQL_PQLSCAN_SHA256" ] || [ "$hashes" -gt 0 ] ||
+          fail "pqlscan-sha256 takes SHA-256 hashes of 64 characters 0-9 and a-f, separated by commas."
         # Plain http would send the token unencrypted. Only this machine itself may use it.
         case "$PQL_SERVER" in
           https://*) ;;
@@ -166,8 +179,14 @@ runs:
         got=${got%% *}
         read -r want _ <"$dir/pqlscan.sha256"
         [ "$got" = "$want" ] || fail "pqlscan does not have the hash the server names. Run the job again."
-        [ -z "$PQL_PQLSCAN_SHA256" ] || [ "$got" = "$PQL_PQLSCAN_SHA256" ] ||
-          fail "pqlscan has the hash $got, not the pinned one. Was PQL updated?"
+        if [ "$hashes" -gt 0 ]; then
+          matched=no
+          for one in $pinned; do
+            [ "$got" != "$one" ] || matched=yes
+          done
+          [ "$matched" = yes ] ||
+            fail "pqlscan for $platform has the hash $got, which is none of the pinned ones. A pinned hash may be for another platform or another PQL version."
+        fi
         chmod 0755 "$dir/pqlscan"
         echo "dir=$dir" >>"$GITHUB_OUTPUT"
 

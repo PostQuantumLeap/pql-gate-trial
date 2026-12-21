@@ -11,7 +11,7 @@ jobs:
   pql-gate:
     runs-on: [self-hosted, pql-trial]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/pql-gate
         with:
           server: https://host.docker.internal:8443
