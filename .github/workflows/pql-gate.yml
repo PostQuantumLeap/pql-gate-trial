@@ -18,3 +18,4 @@ jobs:
           token: ${{ secrets.PQL_API_TOKEN }}
           policy: pql_baseline
           pin: sha256//cpAspjAYy62IVbdwn1xAnrCcsY8A1QbPwfvN6Bdcayg=
+          fail-on: warning
