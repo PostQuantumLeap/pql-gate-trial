@@ -1,0 +1,20 @@
+name: PQL gate
+on:
+  push:
+    branches-ignore: [weak-key]
+  pull_request:
+permissions:
+  contents: read
+  security-events: write
+  actions: read          # in a private repository
+jobs:
+  pql-gate:
+    runs-on: [self-hosted, pql-trial]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/pql-gate
+        with:
+          server: https://host.docker.internal:8443
+          token: ${{ secrets.PQL_API_TOKEN }}
+          policy: pql_baseline
+          pin: sha256//cpAspjAYy62IVbdwn1xAnrCcsY8A1QbPwfvN6Bdcayg=

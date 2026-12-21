@@ -1,0 +1,238 @@
+# The PQL gate for GitHub Actions
+#
+# PQL release: unreleased
+# Needs a PQL server of release 4.3 or later.
+# Licence: customers may copy, use and change this file for their own pipelines.
+#
+# Fails a job when a change brings in cryptography your PQL policy fails, and
+# shows the findings under Code scanning.
+#
+# Copy this file to .github/actions/pql-gate/action.yml and call it after
+# actions/checkout, with your server's address, a policy and an API token of the
+# Reader role (Admin, API tokens) from a repository secret:
+#
+#   permissions:
+#     contents: read
+#     security-events: write   # for the upload
+#     actions: read            # for the upload, in a private repository
+#   steps:
+#     - uses: actions/checkout@v6
+#     - uses: ./.github/actions/pql-gate
+#       with:
+#         server: https://pql.example.com
+#         token: ${{ secrets.PQL_API_TOKEN }}
+#         policy: nis2
+#
+# Runs on Linux and macOS, amd64 and arm64.
+
+name: PQL gate
+description: Fails when a change brings in cryptography your PQL policy fails.
+
+inputs:
+  server:
+    description: The address of your PQL server.
+    required: true
+  token:
+    description: An API token of your tenant with the Reader role, from a secret.
+    required: true
+  policy:
+    description: The policy to judge under, by its reference.
+    required: true
+  fail-on:
+    description: The lowest level that fails the job (error, warning, note or none).
+    default: error
+  dated:
+    description: Also fail on accepted findings once their date has passed (true or false).
+    default: "false"
+  as-of:
+    description: Judge as if it were that year. A year, or +N for N years from now.
+    default: ""
+  paths:
+    description: The paths to check, one a line, relative to the repository.
+    default: .
+  exclude:
+    description: Paths to leave out, separated by commas.
+    default: ""
+  node-modules:
+    description: Also check node_modules folders (true or false).
+    default: "false"
+  allow-incomplete:
+    description: Judge what could be read when a file could not be read in full (true or false).
+    default: "false"
+  baseline:
+    description: The file of accepted findings.
+    default: .pql/baseline.json
+  subject:
+    description: Names the files in the log. The repository's name when empty.
+    default: ""
+  category:
+    description: The category under Code scanning. One for each policy and subject when empty.
+    default: ""
+  upload:
+    description: Show the findings under Code scanning (true or false).
+    default: "true"
+  pin:
+    description: The server's public key as sha256//<base64>, for a certificate the runner does not trust.
+    default: ""
+  pqlscan-sha256:
+    description: The SHA-256 the downloaded pqlscan must have.
+    default: ""
+  skip-without-token:
+    description: Pass with a warning when there is no token, as on a pull request from a fork (true or false).
+    default: "false"
+
+outputs:
+  passed:
+    description: Whether the gate passed (true or false). Empty when it did not run.
+    value: ${{ steps.gate.outputs.passed }}
+  exit-code:
+    description: The exit code of pqlscan gate.
+    value: ${{ steps.gate.outputs.exit-code }}
+  sarif:
+    description: The log of the findings, relative to the repository.
+    value: ${{ steps.gate.outputs.sarif }}
+
+runs:
+  using: composite
+  steps:
+    # The token reaches the two steps that need it through their environment,
+    # and so do the inputs: none is written into a script's text.
+    - name: Download pqlscan
+      id: pqlscan
+      shell: bash
+      env:
+        PQL_API_TOKEN: ${{ inputs.token }}
+        PQL_SERVER: ${{ inputs.server }}
+        PQL_PIN: ${{ inputs.pin }}
+        PQL_PQLSCAN_SHA256: ${{ inputs.pqlscan-sha256 }}
+        PQL_SKIP: ${{ inputs.skip-without-token }}
+      run: |
+        fail() {
+          echo "::error title=PQL gate::$1"
+          exit 1
+        }
+        if [ -z "$PQL_API_TOKEN" ]; then
+          if [ "$PQL_SKIP" = true ]; then
+            echo "::warning title=PQL gate::There is no API token, so nothing was checked."
+            echo "skipped=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          fail "There is no API token. A pull request from a fork gets no secrets. Else check the secret's name."
+        fi
+        case "$PQL_API_TOKEN" in
+          *[!A-Za-z0-9_-]*) fail "the API token has a character no token has. Check the secret's value." ;;
+        esac
+        case "$PQL_PIN" in
+          *[!A-Za-z0-9+/=]*) fail "the pin must have the form sha256//<base64>." ;;
+        esac
+        # Plain http would send the token unencrypted. Only this machine itself may use it.
+        case "$PQL_SERVER" in
+          https://*) ;;
+          http://127.0.0.1:* | http://localhost:*)
+            [ -z "$PQL_PIN" ] || fail "a pin needs a server address that starts with https://." ;;
+          *) fail "the server address must start with https://." ;;
+        esac
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) platform=linux-amd64 ;;
+          Linux-aarch64 | Linux-arm64) platform=linux-arm64 ;;
+          Darwin-x86_64) platform=darwin-amd64 ;;
+          Darwin-arm64) platform=darwin-arm64 ;;
+          *) fail "the gate runs on Linux and macOS, amd64 and arm64, not on $(uname -s) $(uname -m)." ;;
+        esac
+        dir=$(mktemp -d "$RUNNER_TEMP/pql-gate.XXXXXX")
+        # The token reaches curl on standard input, never on its command line.
+        fetch() {
+          status=$({
+            printf 'header = "Authorization: Bearer %s"\n' "$PQL_API_TOKEN"
+            [ -z "$PQL_PIN" ] || printf 'insecure\npinnedpubkey = "%s"\n' "$PQL_PIN"
+          } | curl --config - --silent --show-error --retry 3 --max-time 300 \
+            --output "$2" --write-out '%{http_code}' "${PQL_SERVER%/}/api/v1/pqlscan/$1") || status=000
+          case "$status" in
+            200) ;;
+            000) fail "$PQL_SERVER could not be reached, or its certificate is not the one expected." ;;
+            401) fail "the server refused the API token (401)." ;;
+            403) fail "the token may not download pqlscan (403). Is Client scanner on for the tenant?" ;;
+            404) fail "the server has no pqlscan for $platform (404). It needs PQL 4.3 or later." ;;
+            *) fail "the server answered $status to the download of pqlscan." ;;
+          esac
+        }
+        fetch "$platform" "$dir/pqlscan"
+        fetch "$platform.sha256" "$dir/pqlscan.sha256"
+        if command -v sha256sum >/dev/null; then
+          got=$(sha256sum "$dir/pqlscan")
+        else
+          got=$(shasum -a 256 "$dir/pqlscan")
+        fi
+        got=${got%% *}
+        read -r want _ <"$dir/pqlscan.sha256"
+        [ "$got" = "$want" ] || fail "pqlscan does not have the hash the server names. Run the job again."
+        [ -z "$PQL_PQLSCAN_SHA256" ] || [ "$got" = "$PQL_PQLSCAN_SHA256" ] ||
+          fail "pqlscan has the hash $got, not the pinned one. Was PQL updated?"
+        chmod 0755 "$dir/pqlscan"
+        echo "dir=$dir" >>"$GITHUB_OUTPUT"
+
+    - name: Check the files
+      id: gate
+      if: steps.pqlscan.outputs.dir != ''
+      shell: bash
+      env:
+        PQL_API_TOKEN: ${{ inputs.token }}
+        PQL_DIR: ${{ steps.pqlscan.outputs.dir }}
+        PQL_SERVER: ${{ inputs.server }}
+        PQL_POLICY: ${{ inputs.policy }}
+        PQL_FAIL_ON: ${{ inputs.fail-on }}
+        PQL_DATED: ${{ inputs.dated }}
+        PQL_AS_OF: ${{ inputs.as-of }}
+        PQL_PATHS: ${{ inputs.paths }}
+        PQL_EXCLUDE: ${{ inputs.exclude }}
+        PQL_NODE_MODULES: ${{ inputs.node-modules }}
+        PQL_ALLOW_INCOMPLETE: ${{ inputs.allow-incomplete }}
+        PQL_BASELINE: ${{ inputs.baseline }}
+        PQL_SUBJECT: ${{ inputs.subject }}
+        PQL_PIN: ${{ inputs.pin }}
+      run: |
+        dir=$PQL_DIR
+        PQL_SUBJECT=${PQL_SUBJECT:-${GITHUB_REPOSITORY##*/}}
+        set -- gate --server "$PQL_SERVER" --policy "$PQL_POLICY" --fail-on "$PQL_FAIL_ON" \
+          --sarif "pql.sarif" --summary "$dir/summary.md"
+        case "$PQL_DATED" in true) set -- "$@" --dated ;; esac
+        case "$PQL_NODE_MODULES" in true) set -- "$@" --node-modules ;; esac
+        case "$PQL_ALLOW_INCOMPLETE" in true) set -- "$@" --allow-incomplete ;; esac
+        [ -z "$PQL_AS_OF" ] || set -- "$@" --as-of "$PQL_AS_OF"
+        [ -z "$PQL_EXCLUDE" ] || set -- "$@" --exclude "$PQL_EXCLUDE"
+        [ -z "$PQL_BASELINE" ] || set -- "$@" --baseline "$PQL_BASELINE"
+        [ -z "$PQL_SUBJECT" ] || set -- "$@" --subject "$PQL_SUBJECT"
+        [ -z "$PQL_PIN" ] || set -- "$@" --pin "$PQL_PIN"
+        set -- "$@" --
+        while IFS= read -r path; do
+          [ -z "$path" ] || set -- "$@" "$path"
+        done <<PATHS
+        $PQL_PATHS
+        PATHS
+        rm -f "pql.sarif" "$dir/summary.md"
+        code=0
+        "$dir/pqlscan" "$@" || code=$?
+        echo "exit-code=$code" >>"$GITHUB_OUTPUT"
+        # Also there when nothing was judged because a file could not be read.
+        [ ! -f "$dir/summary.md" ] || cat "$dir/summary.md" >>"$GITHUB_STEP_SUMMARY"
+        case "$code" in
+          0) echo "passed=true" >>"$GITHUB_OUTPUT" ;;
+          7) echo "passed=false" >>"$GITHUB_OUTPUT" ;;
+          *) exit "$code" ;;
+        esac
+        echo "sarif=pql.sarif" >>"$GITHUB_OUTPUT"
+
+    - name: Show the findings under Code scanning
+      if: always() && inputs.upload == 'true' && steps.gate.outputs.sarif != ''
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: pql.sarif
+        category: ${{ inputs.category }}
+
+    # A result that is missing is not a pass.
+    - name: Fail unless the gate passed
+      if: steps.gate.outputs.passed != 'true' && steps.pqlscan.outputs.skipped != 'true'
+      shell: bash
+      run: |
+        echo "::error title=PQL gate::The gate failed. The findings are in the job summary."
+        exit 1

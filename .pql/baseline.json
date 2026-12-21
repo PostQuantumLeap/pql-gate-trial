@@ -1,0 +1,9 @@
+{
+  "format": "pql-gate-baseline",
+  "schema": 1,
+  "policy": "pql_baseline",
+  "findings": [
+    {"fingerprint": "074b52a1818d6e7f794aa282223e32bc76ee1c7787eaf9fbff9552a06f17b54f", "rule": "pql_baseline/pqc_status_ready", "file": "certs/legacy-rsa2048.pem", "level": "warning", "measurement": "certificates: RSA-2048", "until": null, "since": "2026-12-21"},
+    {"fingerprint": "5a6e11b5df9182655f1214422b62229542c956ea9e39f19c5ab57ce7759066b8", "rule": "pql_baseline/pqc_status_ready", "file": "certs/server-ec.pem", "level": "warning", "measurement": "certificates: ECDSA secp256r1", "until": null, "since": "2026-12-21"}
+  ]
+}
