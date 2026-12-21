@@ -8,13 +8,24 @@ permissions:
   security-events: write
   actions: read          # in a private repository
 jobs:
-  pql-gate:
+  no-token-skip:
     runs-on: [self-hosted, pql-trial]
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/pql-gate
         with:
           server: https://host.docker.internal:8443
-          token: ${{ secrets.PQL_API_TOKEN }}
+          token: ${{ secrets.PQL_NO_SUCH_SECRET }}
+          policy: pql_baseline
+          pin: sha256//cpAspjAYy62IVbdwn1xAnrCcsY8A1QbPwfvN6Bdcayg=
+          skip-without-token: "true"
+  no-token:
+    runs-on: [self-hosted, pql-trial]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/pql-gate
+        with:
+          server: https://host.docker.internal:8443
+          token: ${{ secrets.PQL_NO_SUCH_SECRET }}
           policy: pql_baseline
           pin: sha256//cpAspjAYy62IVbdwn1xAnrCcsY8A1QbPwfvN6Bdcayg=
