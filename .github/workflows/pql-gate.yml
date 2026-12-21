@@ -17,4 +17,4 @@ jobs:
           server: https://host.docker.internal:8443
           token: ${{ secrets.PQL_API_TOKEN }}
           policy: pql_baseline
-          pin: sha256//cpAspjAYy62IVbdwn1xAnrCcsY8A1QbPwfvN6Bdcayg=
+          pin: sha256//azJDKJq+qu3CQ1o8gtEYBlo+zLM5KzB1SjPKsMlt8Ls=
